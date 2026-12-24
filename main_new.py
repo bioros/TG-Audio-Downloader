@@ -31,6 +31,32 @@ def get_track_info(msg):
     if msg.file and msg.file.name: t = msg.file.name
     return p, t
 
+STATIC_DIR = os.path.realpath("static")
+DEFAULT_DOWNLOAD_ROOT = os.path.realpath(os.getenv('DOWNLOAD_ROOT') or os.path.join(os.path.expanduser("~"), "Downloads"))
+# Корни, в которые разрешена запись: DOWNLOAD_ROOT и каталоги, выбранные через серверный диалог /api/select_folder.
+APPROVED_DOWNLOAD_ROOTS = {DEFAULT_DOWNLOAD_ROOT}
+
+def _is_within(child: str, parent: str) -> bool:
+    try:
+        return os.path.commonpath([child, parent]) == parent
+    except ValueError:
+        return False
+
+def resolve_download_dir(base, safe_folder):
+    """Возвращает канонический каталог назначения либо None, если он вне разрешенных корней."""
+    if not isinstance(base, str) or not base.strip() or "\x00" in base:
+        return None
+    base_real = os.path.realpath(base)
+    if base_real not in APPROVED_DOWNLOAD_ROOTS and not any(_is_within(base_real, r) for r in APPROVED_DOWNLOAD_ROOTS):
+        return None
+    target = os.path.realpath(os.path.join(base_real, safe_folder))
+    if not any(_is_within(target, r) for r in APPROVED_DOWNLOAD_ROOTS):
+        return None
+    # Запись в каталог, раздаваемый по HTTP, запрещена.
+    if _is_within(target, STATIC_DIR) or _is_within(STATIC_DIR, target):
+        return None
+    return target
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await client.connect()
@@ -48,6 +74,9 @@ async def get_index(): return FileResponse('static/index_new.html')
 async def select_folder():
     root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True)
     path = filedialog.askdirectory(); root.destroy()
+    if path:
+        # Каталог, явно выбранный пользователем в диалоге на сервере, становится разрешенным корнем загрузки.
+        APPROVED_DOWNLOAD_ROOTS.add(os.path.realpath(path))
     return {"path": path}
 
 async def scan_topic_task(websocket: WebSocket, tid: int):
@@ -82,13 +111,21 @@ async def download_task(websocket: WebSocket, data: dict):
     async with dl_semaphore:
         mid, tid = data['id'], data['topic_id']
         try:
+            safe_folder = "".join([c for c in str(data['folder']) if c.isalnum() or c==' ']).strip()
+            if not safe_folder:
+                safe_folder = f"topic_{int(tid)}"
+            target_dir = resolve_download_dir(data['path'], safe_folder)
+            if target_dir is None:
+                logger.warning(f"Загрузка отклонена: путь вне разрешенных каталогов: {data.get('path')!r}")
+                return
             msg = await client.get_messages(GROUP_ID, ids=int(mid))
             p, t = get_track_info(msg)
-            safe_folder = "".join([c for c in data['folder'] if c.isalnum() or c==' ']).strip()
-            target_dir = os.path.join(data['path'], safe_folder)
             os.makedirs(target_dir, exist_ok=True)
             ext = msg.file.ext if msg.file.ext else (".mp3" if msg.audio else ".jpg")
-            fname = f"{p} - {t}{ext}".replace("/", "_") if msg.audio else (msg.file.name or f"img_{mid}{ext}")
+            fname = f"{p} - {t}{ext}" if msg.audio else (msg.file.name or f"img_{mid}{ext}")
+            fname = os.path.basename(fname.replace("\\", "_").replace("/", "_"))
+            if fname in ("", ".", ".."):
+                fname = f"file_{int(mid)}{ext}"
             
             async def cb(c, t_val):
                 try: await websocket.send_json({"type": "dl_status", "id": mid, "progress": int((c/t_val)*100), "topic_id": tid})
