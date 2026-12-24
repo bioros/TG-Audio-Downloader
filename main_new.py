@@ -19,6 +19,11 @@ GROUP_ID = int(os.getenv('GROUP_ID', 0))
 client = TelegramClient("bot_session", API_ID, API_HASH)
 scan_semaphore = asyncio.Semaphore(1) 
 dl_semaphore = asyncio.Semaphore(3)
+# Ограничения на очередь фоновых задач (активных и ожидающих семафор) и на размер результатов скана.
+MAX_PENDING_TASKS_PER_CONN = int(os.getenv('MAX_PENDING_TASKS_PER_CONN', 1000))
+MAX_PENDING_TASKS_GLOBAL = int(os.getenv('MAX_PENDING_TASKS_GLOBAL', 2000))
+MAX_SCAN_RESULTS = int(os.getenv('MAX_SCAN_RESULTS', 5000))
+GLOBAL_TASKS = set()
 
 def get_track_info(msg):
     p, t = "Неизвестен", "Без названия"
@@ -86,6 +91,9 @@ async def scan_topic_task(websocket: WebSocket, tid: int):
             async for m in client.iter_messages(GROUP_ID, reply_to=tid):
                 if m.audio or m.voice or m.photo or (m.document and m.file and "image" in (m.file.mime_type or "")):
                     msgs.append(m)
+                    if len(msgs) >= MAX_SCAN_RESULTS:
+                        logger.warning(f"Скан темы {tid} ограничен {MAX_SCAN_RESULTS} результатами")
+                        break
             
             total = len(msgs)
             if total == 0:
@@ -167,15 +175,42 @@ async def websocket_endpoint(websocket: WebSocket):
         await websocket.close(code=1008)
         return
     await websocket.accept()
+    conn_tasks = set()
+
+    def spawn(coro):
+        """Создает задачу только в пределах лимитов ожидающих/активных задач; иначе отклоняет."""
+        if len(conn_tasks) >= MAX_PENDING_TASKS_PER_CONN or len(GLOBAL_TASKS) >= MAX_PENDING_TASKS_GLOBAL:
+            coro.close()
+            return False
+        task = asyncio.create_task(coro)
+        conn_tasks.add(task)
+        GLOBAL_TASKS.add(task)
+        def _done(t):
+            conn_tasks.discard(t)
+            GLOBAL_TASKS.discard(t)
+        task.add_done_callback(_done)
+        return True
+
     try:
         res = await client(functions.channels.GetForumTopicsRequest(channel=GROUP_ID, offset_date=0, offset_id=0, offset_topic=0, limit=100))
         ts = [{"id": t.id, "title": t.title} for t in res.topics if hasattr(t, 'title')]
         await websocket.send_json({"type": "init", "topics": ts})
         while True:
             d = await websocket.receive_json()
-            if d['type'] == 'scan_topic': asyncio.create_task(scan_topic_task(websocket, int(d['topic_id'])))
-            elif d['type'] == 'download': asyncio.create_task(download_task(websocket, d))
+            if d['type'] == 'scan_topic': coro = scan_topic_task(websocket, int(d['topic_id']))
+            elif d['type'] == 'download': coro = download_task(websocket, d)
+            else: continue
+            if not spawn(coro):
+                logger.warning(f"Команда отклонена: превышен лимит очереди задач, client={websocket.client}")
+                try: await websocket.send_json({"type": "error", "message": "too many pending tasks"})
+                except Exception: pass
     except WebSocketDisconnect: pass
+    finally:
+        # При разрыве соединения все связанные фоновые задачи отменяются.
+        for t in list(conn_tasks):
+            t.cancel()
+        if conn_tasks:
+            await asyncio.gather(*list(conn_tasks), return_exceptions=True)
 
 if __name__ == "__main__":
     import uvicorn
