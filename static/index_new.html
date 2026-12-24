@@ -42,22 +42,39 @@
 <script>
     let ws, topics = {};
 
+    // HTML-context encoding for all server-supplied values placed into markup.
+    function esc(v) {
+        return String(v === null || v === undefined ? '' : v)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/`/g, '&#96;');
+    }
+    // Identifiers are integers; coerce so they cannot carry markup or script.
+    function num(v) {
+        const n = Number(v);
+        return Number.isSafeInteger(n) ? n : 0;
+    }
+
     function init() {
         ws = new WebSocket(`ws://${location.host}/ws`);
         ws.onmessage = e => {
             const d = JSON.parse(e.data);
             if(d.type === 'init') {
                 document.getElementById('root').innerHTML = d.topics.map(t => {
-                    topics[t.id] = t.title;
-                    return `<div id="g-${t.id}">
+                    const tid = num(t.id);
+                    topics[tid] = t.title;
+                    return `<div id="g-${tid}">
                         <div class="topic-row">
-                            <input type="checkbox" class="t-cb" id="t-cb-${t.id}" value="${t.id}">
-                            <span style="cursor:pointer" onclick="toggleFiles(${t.id})">📁 ${t.title}</span>
-                            <span id="cnt-${t.id}" style="color:var(--green)">---</span>
-                            <button id="btn-s-${t.id}" class="btn" onclick="startScan(${t.id})">СКАН</button>
-                            <div class="progress-box"><div id="pbar-t-${t.id}" class="progress-bar"></div></div>
+                            <input type="checkbox" class="t-cb" id="t-cb-${tid}" value="${tid}">
+                            <span style="cursor:pointer" onclick="toggleFiles(${tid})">📁 ${esc(t.title)}</span>
+                            <span id="cnt-${tid}" style="color:var(--green)">---</span>
+                            <button id="btn-s-${tid}" class="btn" onclick="startScan(${tid})">СКАН</button>
+                            <div class="progress-box"><div id="pbar-t-${tid}" class="progress-bar"></div></div>
                         </div>
-                        <div id="fs-${t.id}" class="file-list"></div>
+                        <div id="fs-${tid}" class="file-list"></div>
                     </div>`;
                 }).join('');
             }
@@ -67,15 +84,15 @@
                 const fRoot = document.getElementById(`fs-${d.topic_id}`);
                 document.getElementById(`cnt-${d.topic_id}`).innerText = d.total_found;
                 
-                if(!document.getElementById(`fr-${d.track.id}`)) {
+                if(!document.getElementById(`fr-${num(d.track.id)}`)) {
                     const isChecked = document.getElementById(`t-cb-${d.topic_id}`).checked ? 'checked' : '';
                     const cls = d.track.type === 'image' ? 'image-row' : '';
-                    fRoot.insertAdjacentHTML('beforeend', `<div class="file-row ${cls}" id="fr-${d.track.id}">
-                        <input type="checkbox" class="f-cb f-grp-${d.topic_id}" value="${d.track.id}" ${isChecked}>
-                        <span style="color:#777">${d.track.p}</span>
-                        <span>${d.track.t}</span>
-                        <span style="text-align:right; padding-right:10px">${d.track.s}</span>
-                        <div class="progress-box"><div id="fb-${d.track.id}" class="progress-bar" style="background:var(--green); opacity:0.6"></div></div>
+                    fRoot.insertAdjacentHTML('beforeend', `<div class="file-row ${cls}" id="fr-${num(d.track.id)}">
+                        <input type="checkbox" class="f-cb f-grp-${num(d.topic_id)}" value="${num(d.track.id)}" ${isChecked}>
+                        <span style="color:#777">${esc(d.track.p)}</span>
+                        <span>${esc(d.track.t)}</span>
+                        <span style="text-align:right; padding-right:10px">${esc(d.track.s)}</span>
+                        <div class="progress-box"><div id="fb-${num(d.track.id)}" class="progress-bar" style="background:var(--green); opacity:0.6"></div></div>
                     </div>`);
                 }
             }
