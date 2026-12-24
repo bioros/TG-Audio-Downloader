@@ -231,5 +231,16 @@ async def websocket_endpoint(websocket: WebSocket):
             await asyncio.gather(*list(conn_tasks), return_exceptions=True)
 
 if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host=os.getenv('HOST', '127.0.0.1'), port=int(os.getenv('PORT', 8000)))
+    import uvicorn, sys
+    bind_host = (os.getenv('HOST') or '127.0.0.1').strip()
+    bind_port = int(os.getenv('PORT', 8000))
+    ssl_cert = os.getenv('SSL_CERTFILE') or None
+    ssl_key = os.getenv('SSL_KEYFILE') or None
+    if bool(ssl_cert) != bool(ssl_key):
+        logger.error("Необходимо задать одновременно SSL_CERTFILE и SSL_KEYFILE")
+        sys.exit(1)
+    # Открытый HTTP/ws допускается только на loopback-интерфейсе; для остальных адресов обязателен TLS.
+    if bind_host.lower() not in ("localhost", "127.0.0.1", "::1") and not ssl_cert:
+        logger.error(f"Отказ от запуска на {bind_host!r} без TLS: задайте SSL_CERTFILE и SSL_KEYFILE либо HOST=localhost")
+        sys.exit(1)
+    uvicorn.run(app, host=bind_host, port=bind_port, ssl_certfile=ssl_cert, ssl_keyfile=ssl_key)
