@@ -3,5 +3,3 @@ fastapi==0.163.2
 uvicorn==0.40.0
 python-dotenv==1.0.1
 python-multipart==0.0.21
---extra-index-url https://pypi.aikido.io/3109c8eb033f196c65955/simple
-starlette==0.50.0+aikido.3 # transitive dependency pinned by Aikido Autofix to remediate a vulnerability
