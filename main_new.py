@@ -5,6 +5,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -97,8 +98,37 @@ async def download_task(websocket: WebSocket, data: dict):
             await websocket.send_json({"type": "dl_done", "id": mid, "topic_id": tid})
         except Exception as e: logger.error(f"Ошибка загрузки: {e}")
 
+LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+ALLOWED_HOSTS = {h.strip().lower() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,::1').split(',') if h.strip()}
+
+def _host_without_port(netloc: str) -> str:
+    netloc = (netloc or "").strip().lower()
+    if netloc.startswith("["):
+        return netloc[1:].split("]", 1)[0]
+    return netloc.rsplit(":", 1)[0] if netloc.count(":") == 1 else netloc
+
+def is_ws_request_allowed(websocket: WebSocket) -> bool:
+    """Разрешает только локальных клиентов и same-origin запросы браузера."""
+    client_host = websocket.client.host if websocket.client else None
+    if client_host not in LOOPBACK_CLIENTS:
+        return False
+    host_header = websocket.headers.get("host", "")
+    # Защита от DNS rebinding: Host должен быть из белого списка.
+    if _host_without_port(host_header) not in ALLOWED_HOSTS:
+        return False
+    # Защита от cross-site WebSocket hijacking: Origin (если есть) должен совпадать с Host.
+    origin = websocket.headers.get("origin")
+    if origin is not None and urlparse(origin).netloc.lower() != host_header.strip().lower():
+        return False
+    return True
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+    # Авторизация до accept(): до этого момента никакие операции с Telegram не выполняются.
+    if not is_ws_request_allowed(websocket):
+        logger.warning(f"WebSocket отклонен: client={websocket.client}, origin={websocket.headers.get('origin')}")
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     try:
         res = await client(functions.channels.GetForumTopicsRequest(channel=GROUP_ID, offset_date=0, offset_id=0, offset_topic=0, limit=100))
@@ -112,4 +142,4 @@ async def websocket_endpoint(websocket: WebSocket):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host=os.getenv('HOST', '127.0.0.1'), port=int(os.getenv('PORT', 8000)))
