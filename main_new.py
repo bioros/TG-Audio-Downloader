@@ -1,7 +1,7 @@
 import os, asyncio, logging, tkinter as tk
 from tkinter import filedialog
 from telethon import TelegramClient, functions, types, errors
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
@@ -75,10 +75,28 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 @app.get("/")
 async def get_index(): return FileResponse('static/index_new.html')
 
+folder_dialog_lock = asyncio.Lock()
+
+def _ask_directory_blocking():
+    root = tk.Tk()
+    try:
+        root.withdraw(); root.attributes('-topmost', True)
+        return filedialog.askdirectory()
+    finally:
+        root.destroy()
+
 @app.get("/api/select_folder")
-async def select_folder():
-    root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True)
-    path = filedialog.askdirectory(); root.destroy()
+async def select_folder(request: Request):
+    # Проверка до любых операций с GUI: только локальный клиент, разрешенный Host и same-origin запрос.
+    if not is_ws_request_allowed(request) or request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        logger.warning(f"select_folder отклонен: client={request.client}, origin={request.headers.get('origin')}")
+        raise HTTPException(status_code=403, detail="Forbidden")
+    # Одновременно допускается не более одного диалога.
+    if folder_dialog_lock.locked():
+        raise HTTPException(status_code=409, detail="Folder dialog already open")
+    async with folder_dialog_lock:
+        # Блокирующий Tk-диалог выполняется в отдельном потоке, чтобы не останавливать event loop.
+        path = await asyncio.to_thread(_ask_directory_blocking)
     if path:
         # Каталог, явно выбранный пользователем в диалоге на сервере, становится разрешенным корнем загрузки.
         APPROVED_DOWNLOAD_ROOTS.add(os.path.realpath(path))
